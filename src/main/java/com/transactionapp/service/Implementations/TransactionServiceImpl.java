@@ -9,6 +9,7 @@ import com.transactionapp.model.Customer;
 import com.transactionapp.model.Transaction;
 import com.transactionapp.service.CustomerService;
 import com.transactionapp.service.DiscountService;
+import com.transactionapp.service.IdempotencyService;
 import com.transactionapp.service.TransactionService;
 import org.springframework.stereotype.Service;
 
@@ -21,15 +22,30 @@ public class TransactionServiceImpl implements TransactionService {
 
     private final DiscountService discountService;
     private final CustomerService customerService;
+    private final IdempotencyService idempotencyService;
 
     private final Map<String, List<Transaction>> transactionDb = new ConcurrentHashMap<>();
 
-    public TransactionServiceImpl(DiscountService discountService, CustomerService customerService) {
+    public TransactionServiceImpl(DiscountService discountService, CustomerService customerService, IdempotencyService idempotencyService) {
         this.discountService = discountService;
         this.customerService = customerService;
+        this.idempotencyService = idempotencyService;
     }
 
+
+
     public Transaction doTransfer(TransferRequest transferRequest) {
+
+        String idempotencyKey = transferRequest.getIdempotencyKey();
+        if (idempotencyKey == null || idempotencyKey.isEmpty()) {
+            idempotencyKey = UUID.randomUUID().toString();
+            transferRequest.setIdempotencyKey(idempotencyKey);
+        }
+
+        if (idempotencyService.isProcessed(idempotencyKey)) {
+            return idempotencyService.process(idempotencyKey, null);
+        }
+
         // 1️⃣  Get customer who owns the source account
         Customer customer = customerService.getCustomerByAccount(transferRequest.getSourceAccount());
         // 2️⃣  Get how many transactions they’ve done this month
@@ -51,6 +67,7 @@ public class TransactionServiceImpl implements TransactionService {
         );
         // 6️⃣  Save transaction in in-memory "DB"
         transactionDb.computeIfAbsent(transferRequest.getSourceAccount(), k -> new ArrayList<>()).add(txn);
+        idempotencyService.process(idempotencyKey, txn);
         // 7️⃣  Return transaction object
         return txn;
     }
